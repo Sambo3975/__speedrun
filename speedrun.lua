@@ -20,7 +20,13 @@ local function lazyLoadSmwMap()
 end
 
 local serializer = require("ext/serializer")
-local clearpipe = require("blocks/ai/clearpipe")
+local clearpipe
+
+if not isOverworld then
+	clearpipe = require("blocks/ai/clearpipe")
+end
+
+
 
 local sr = {}
 
@@ -229,6 +235,16 @@ local builtins = {
 		validateComparator(args[2])
 		return strToComparison[args[2]](smwMap.mainPlayer.state, args[3])
 	end,
+	-- overworld y position check
+	overworldX = function(args)
+		validateComparator(args[2])
+		return strToComparison[args[2]](world.playerX, args[3])
+	end,
+	-- overworld y position check
+	overworldY = function(args)
+		validateComparator(args[2])
+		return strToComparison[args[2]](world.playerY, args[3])
+	end,
 }
 
 --[[ while loop
@@ -423,6 +439,16 @@ builtins["mvc"] = function(args)
 	return -1
 end
 
+GameData.speedrunVisits = GameData.speedrunVisits or {} -- used for tracking amount of times a given level or overworld was opened
+Cheats.register("runitback", { -- fast way to clear current level visits
+	onActivate = function()
+		GameData.speedrunVisits = {}
+		return true 
+	end, 
+	activateSFX = 34,
+	isCheat = false
+})
+
 GameData.speedrunOptimization = GameData.speedrunOptimization or {history={}} -- for the stuff that needs to persist between tests
 local speedrunOptimization = {} -- for everything else
 speedrunOptimization.started = false
@@ -544,10 +570,12 @@ local function manageInputs()
 		player.keys[k] = newkeys[k]
 		setRawKey(k, newkeys[k])
 	end
-	clearpipe.overrideInput(player, "up", newkeys.up)
-	clearpipe.overrideInput(player, "down", newkeys.down)
-	clearpipe.overrideInput(player, "left", newkeys.left)
-	clearpipe.overrideInput(player, "right", newkeys.right)
+	if not isOverworld then
+		clearpipe.overrideInput(player, "up", newkeys.up)
+		clearpipe.overrideInput(player, "down", newkeys.down)
+		clearpipe.overrideInput(player, "left", newkeys.left)
+		clearpipe.overrideInput(player, "right", newkeys.right)
+	end
 end
 
 local function runInstruction(recursiveCall)
@@ -578,6 +606,16 @@ local function runInstruction(recursiveCall)
 	end
 end
 
+local function checkForMultipleRuns(inputTable)
+	local bool = false
+	for k, _ in pairs(inputTable) do
+		if string.match(k, "run%-+%d") then
+			bool = true
+		end
+	end
+	return bool
+end
+
 local file
 local fullpath
 
@@ -590,6 +628,12 @@ sr.recordInputs = false
 
 --- Set this to true to play back the inputs logged in the .rec file for the current level.
 sr.playbackInputs = false
+
+--- Set this to determine the current run that should be recorded/played back. 0 acts as if there is only a single run to record/playback. handleRunIncrementing overrides this.
+sr.currentRun = 0
+
+--- Set this to automatically increment run count based on amount of times a level/overworld has been visited during this session. Main use is from episode launch TASing
+sr.handleRunIncrementing = true
 
 --- Simultaneous Recording and Playback
 
@@ -623,16 +667,58 @@ end
 -- @tparam string currentInputs Inputs this tick.
 -- @return true if more than zero inputs were made this tick.
 local function handleInputRecording(currentInputs)
-	local s = player.section
-	if not recordedInputs[s] then
-		recordedInputs[s] = {}
-	end
-	local count = #recordedInputs[s]
-	if currentInputs == recordedInputs[s][count-1] then
-		recordedInputs[s][count][1] = recordedInputs[s][count][1] + 1
+	if not isOverworld then
+		local s = player.section
+		if sr.currentRun == 0 then
+			if not recordedInputs[s] then
+				recordedInputs[s] = {}
+			end
+			local count = #recordedInputs[s]
+			if currentInputs == recordedInputs[s][count-1] then
+				recordedInputs[s][count][1] = recordedInputs[s][count][1] + 1
+			else
+				table.insert(recordedInputs[s], count+1, currentInputs)
+				table.insert(recordedInputs[s], count+2, { 1 })
+			end
+		else
+			if not recordedInputs["run-" .. tostring(sr.currentRun)] then
+				recordedInputs["run-" .. tostring(sr.currentRun)] = {}
+			end
+			if not recordedInputs["run-" .. tostring(sr.currentRun)][s] then
+				recordedInputs["run-" .. tostring(sr.currentRun)][s] = {}
+			end
+			local count = #recordedInputs["run-" .. tostring(sr.currentRun)][s]
+			if currentInputs == recordedInputs["run-" .. tostring(sr.currentRun)][s][count-1] then
+				recordedInputs["run-" .. tostring(sr.currentRun)][s][count][1] = recordedInputs["run-" .. tostring(sr.currentRun)][s][count][1] + 1
+			else
+				table.insert(recordedInputs["run-" .. tostring(sr.currentRun)][s], count+1, currentInputs)
+				table.insert(recordedInputs["run-" .. tostring(sr.currentRun)][s], count+2, { 1 })
+			end
+		end
 	else
-		table.insert(recordedInputs[s], count+1, currentInputs)
-		table.insert(recordedInputs[s], count+2, { 1 })
+		if sr.currentRun == 0 then
+			local count = #recordedInputs
+			if currentInputs == recordedInputs[count-1] then
+				recordedInputs[count][1] = recordedInputs[count][1] + 1
+			else
+				table.insert(recordedInputs, count+1, currentInputs)
+				table.insert(recordedInputs, count+2, { 1 })
+			end
+		else
+			if not recordedInputs["run-" .. tostring(sr.currentRun)] then
+				recordedInputs["run-" .. tostring(sr.currentRun)] = {}
+			end
+			if not recordedInputs["run-" .. tostring(sr.currentRun)] then
+				recordedInputs["run-" .. tostring(sr.currentRun)] = {}
+			end
+			local count = #recordedInputs["run-" .. tostring(sr.currentRun)]
+			if currentInputs == recordedInputs["run-" .. tostring(sr.currentRun)][count-1] then
+				recordedInputs["run-" .. tostring(sr.currentRun)][count][1] = recordedInputs["run-" .. tostring(sr.currentRun)][count][1] + 1
+			else
+				table.insert(recordedInputs["run-" .. tostring(sr.currentRun)], count+1, currentInputs)
+				table.insert(recordedInputs["run-" .. tostring(sr.currentRun)], count+2, { 1 })
+			end
+		end
 	end
 	return #currentInputs > 0
 end
@@ -641,17 +727,11 @@ end
 -- MARK: Events
 --------------------------------------------
 
--- registerEvent(sr, "onInputUpdate")
 function sr.onInitAPI()
 	registerEvent(sr, "onInputUpdate")
 	registerEvent(sr, "onDrawEnd")
-	-- registerEvent(sr, "onInputUpdate", "onInputUpdateLate", false)
-	-- registerEvent(sr, "onTick", "onInputUpdateLate")
 	registerEvent(sr, "onStart", "onStart", false)
 	registerEvent(sr, "onMessageBox")
-	-- stuff to find a working seed while AFK
-	-- registerEvent(sr, "onPostPlayerKill", "onEndLevel")
-	-- registerEvent(sr, "onExitLevel", "onEndLevel")
 	-- input recording stuff
 	registerEvent(sr, "onPostPlayerKill", "onEndLevel")
 	registerEvent(sr, "onExitLevel", "onEndLevel")
@@ -659,9 +739,6 @@ end
 
 local seed
 local legacySeed
-function sr.onPostPlayerKill(p)
-	Level.exit(0) -- will immediately restart the level if in testing mode
-end
 
 function sr.onExitLevel(winType)
 	if winType ~= LEVEL_WIN_TYPE_NONE then
@@ -674,7 +751,35 @@ function sr.onMessageBox()
 end
 
 function sr.onStart()
-	file = "__runs/"..Level.filename():gsub(".lvlx", ""):gsub(".lvl","")
+	local gameFile
+	if not isOverworld then
+		gameFile = Level.filename()
+		file = "__runs/"..gameFile:gsub(".lvlx", ""):gsub(".lvl","")
+	else
+		-- Due to unforseen circumstances, we'll have to extrapolate the wld file name manually (assuming there is only 1 of them)
+		if GameData.speedrunWorldFile == nil then
+			local episodeFiles = Misc.listFiles(Misc.episodePath())
+			local worldFile
+			for _,v in ipairs(episodeFiles) do
+				-- once for wld files
+				if string.match(v, ".*%.wld") and worldFile == nil then
+					worldFile = string.match(v, ".*%.wld")
+				end
+				-- and again for wldx files
+				if string.match(v, ".*%.wldx") and worldFile == nil then
+					worldFile = string.match(v, ".*%.wldx")
+				end
+			end
+			GameData.speedrunWorldFile = worldFile 
+		end
+		gameFile = GameData.speedrunWorldFile
+		file = "__runs/"..gameFile:gsub(".wldx", ""):gsub(".wld","")
+	end
+	if GameData.speedrunVisits[gameFile] == nil then GameData.speedrunVisits[gameFile] = 0 end
+	GameData.speedrunVisits[gameFile] = GameData.speedrunVisits[gameFile] + 1
+	if sr.handleRunIncrementing then
+		sr.currentRun = GameData.speedrunVisits[gameFile]
+	end
 	local epPath = Misc.episodePath()
 	fullpath = epPath..file
 	local restorePath = epPath.."__runs/latest.rec.bak"
@@ -685,11 +790,21 @@ function sr.onStart()
 		f:close()
 		local inputList = require(file)
 		if inputList.global then
-			currentInputs = inputList
+			local hasMultipleRuns = checkForMultipleRuns(inputList)
+			if not hasMultipleRuns then
+				currentInputs = inputList
+			else
+				currentInputs = inputList["run-" .. tostring(sr.currentRun)]
+			end
 			addr = 1
 			assert(currentInputs, "currentInputs empty after set")
 		else
-			sectionInputs = inputList
+			local hasMultipleRuns = checkForMultipleRuns(inputList)
+			if not hasMultipleRuns then
+				sectionInputs = inputList
+			else
+				sectionInputs = inputList["run-" .. tostring(sr.currentRun)]
+			end
 			assert(sectionInputs, "sectionInputs empty after set")
 		end
 		seedOverride = inputList.seed
@@ -714,12 +829,30 @@ function sr.onStart()
 			Level.finish(LEVEL_END_STATE_ROULETTE, false)
 		else
 			f = io.open(fullpath..".rec")
-			local str = f:read("*all")
-			sectionInputs = serializer.deserialize(str)
-			f:close()
-			f = io.open(restorePath, "w")
-			f:write(str)
-			f:close()
+			if f ~= nil then
+				local str = f:read("*all")
+				local list = serializer.deserialize(str)
+				if not isOverworld then
+					local hasMultipleRuns = checkForMultipleRuns(list)
+					if not hasMultipleRuns then
+						sectionInputs = list
+					else
+						sectionInputs = list["run-" .. tostring(sr.currentRun)]
+					end
+				else
+					local hasMultipleRuns = checkForMultipleRuns(list)
+					if not hasMultipleRuns then
+						currentInputs = list
+					else
+						currentInputs = list["run-" .. tostring(sr.currentRun)]
+					end
+					addr = 1
+				end
+				f:close()
+				f = io.open(restorePath, "w")
+				f:write(str)
+				f:close()
+			end
 		end
 	end
 	-- Disable randomization
@@ -730,7 +863,7 @@ end
 function sr.onInputUpdate()
 
 	if lunatime.tick() == 0 then return end
-	if sectionInputs and player.section ~= currentSect then
+	if sectionInputs and not isOverworld and player.section ~= currentSect then
 		currentSect = player.section
 		if sectionInputs[player.section] then
 			currentInputs = table.deepclone(sectionInputs[player.section])
@@ -769,39 +902,70 @@ function sr.onInputUpdate()
 	showingMessageBox = false
 end
 
--- still pressed by this point
-function sr.onInputUpdateLate()
-	if lunatime.tick() == 0 then return end
-	-- if checkCondition{"tg"} then
-		-- Misc.dialog("speedrun onInputUpdateLate")
-	-- end
-	-- manageInputs()
-	-- if player.keys.jump == KEYS_PRESSED and Misc.isPaused() then
-		-- Misc.dialog("sr2: jump pressed")
-	-- end
-	-- if Misc.isPaused() then
-		-- Misc.dialog("sr: "..tostring(player.keys.jump))
-	-- end
-end
-
 function sr.onDrawEnd()
 	for _,k in ipairs(keys) do
 		rawset(player.rawKeys, k, nil)
 	end
 end
 
-function sr.onEndLevel()
+function sr.onEnd()
 	-- This will be called more than once if the player dies and the level is restarted
 	-- We only want it to run once per level load
 	-- Only overwrite the recording if new inputs were recorded
 	if sr.recordInputs and recordedNewInputs and not endedLevel then
 		recordedInputs.version = 0
-		local sectionInputs = recordedInputs[currentSect]
-		-- shorten the length of the last input if it's a null input
-		if sectionInputs[#sectionInputs - 1] == "" then
-			sectionInputs[#sectionInputs][1] = 1
+		-- create file if it doesn't exist
+		local f = io.open(Misc.episodePath()..file..".rec", "a")
+		f:close()
+		-- read for specifically multiple run support
+		f = io.open(Misc.episodePath()..file..".rec", "r")
+		local sectionInputs
+		if not isOverworld then
+			if sr.currentRun == 0 then
+				sectionInputs = recordedInputs[currentSect]
+				-- shorten the length of the last input if it's a null input
+				if sectionInputs[#sectionInputs - 1] == "" then
+					sectionInputs[#sectionInputs][1] = 1
+				end
+			else
+				if f ~= nil then
+					local str = f:read("*all")
+					local list
+					if str ~= "" then
+						list = serializer.deserialize(str)
+						for k,v in pairs(list) do
+							if recordedInputs[k] == nil then
+								recordedInputs[k] = v
+							end
+						end
+					end
+				end
+				recordedInputs["run-" .. sr.currentRun] = recordedInputs["run-" .. sr.currentRun] or {}
+				sectionInputs = recordedInputs["run-" .. sr.currentRun][currentSect]
+				-- shorten the length of the last input if it's a null input
+				if sectionInputs[#sectionInputs - 1] == "" then
+					sectionInputs[#sectionInputs][1] = 1
+				end
+			end
+		else
+			if sr.currentRun ~= 0 then
+				if f ~= nil then
+					local str = f:read("*all")
+					local list
+					if str ~= "" then
+						list = serializer.deserialize(str)
+						for k,v in pairs(list) do
+							if recordedInputs[k] == nil then
+								recordedInputs[k] = v
+							end
+						end
+					end
+				end
+			end
 		end
-		local f = assert(io.open(Misc.episodePath()..file..".rec", "w"))
+		f:close()
+		-- write new recording
+		f = io.open(Misc.episodePath()..file..".rec", "w")
 		f:write(serializer.serialize(recordedInputs))
 		f:close()
 		endedLevel = true
